@@ -82,13 +82,16 @@
   }
 
   // ---------- GitHub backend: data/*.json in a (private) repo, read and written with the viewer's own token
-  const GH_DEFAULT = { owner: 'aovozniuk1', repo: 'team-tracker', branch: 'main', token: '', privateRepo: 'team-tracker-private' };
+  const GH_DEFAULT = { owner: 'aov123123', repo: 'team-tracker', branch: 'main', token: '', privateRepo: 'team-tracker-private' };
   // Where site data cannot be kept at all, a token taken back from the password manager lives
   // for this visit only.
   let memToken = '';
+  const MOVED_FROM = 'aovozniuk1';
+  const LEAD_LOGIN = 'aov123123';
   function ghConfig() {
     let cfg;
     try { cfg = { ...GH_DEFAULT, ...JSON.parse(localStorage.getItem(LS + 'gh') || '{}') }; } catch { cfg = { ...GH_DEFAULT }; }
+    if (cfg.owner === MOVED_FROM) cfg.owner = GH_DEFAULT.owner;
     if (!cfg.token && memToken) cfg.token = memToken;
     return cfg;
   }
@@ -241,8 +244,8 @@
       S.data[c] = normalize(c, obj);
     }
     S.me = loginHolders(S.ghUser).length === 1 ? loginHolders(S.ghUser)[0].id : '';
-    // The lead's own record: the one person carrying the login that owns the tracker.
-    S.leadMe = loginHolders(GH_DEFAULT.owner).length === 1 ? loginHolders(GH_DEFAULT.owner)[0].id : '';
+    // The lead's own record: the one person carrying the lead's login.
+    S.leadMe = loginHolders(LEAD_LOGIN).length === 1 ? loginHolders(LEAD_LOGIN)[0].id : '';
   }
 
   // With `replay`, a conflict only reloads the collection and returns 'conflict', so the caller
