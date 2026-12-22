@@ -501,6 +501,9 @@
   };
   const countsText = c => c ? `${c.passed ?? '?'} passed${c.failed ? `, ${c.failed} failed` : ''}${c.broken ? `, ${c.broken} broken` : ''}${c.skipped ? `, ${c.skipped} skipped` : ''} of ${c.total ?? '?'}` : '';
   const ciAge = () => { const t = ci().collectedAt; if (!t) return null; const h = (Date.now() - new Date(t).getTime()) / 36e5; return { hours: h, stale: h > 3 }; };
+  // One source can fail while the others refresh, so each project's data has its own age.
+  const sourceMinutes = s => { const t = s && s.collectedAt; return t ? Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 60000)) : null; };
+  const sourceOld = s => { const m = sourceMinutes(s); return m == null || m > 180; };
   const isLive = r => /queued|in_progress|pending|waiting|requested|running|building/i.test(r.status || '');
   const liveRuns = s => runsOf(s).filter(isLive);
   const allLive = () => ci().sources.flatMap(s => liveRuns(s).map(r => ({ s, r })));
@@ -513,7 +516,6 @@
     const endMs = end ? new Date(end).getTime() : Date.now();
     return fmtDur(Math.max(0, Math.round((endMs - new Date(iso).getTime()) / 1000)));
   };
-  const snapMinutes = () => { const t = snapAt(); return t ? Math.round((Date.now() - new Date(t).getTime()) / 60000) : null; };
   // Bitbucket stamps times with nanoseconds, which Date.parse does not take everywhere.
   const isoMs = iso => Date.parse(String(iso || '').replace(/(\.\d{3})\d+/, '$1'));
   const fmtBytes = b => !(b > 0) ? '' : b >= 1048576 ? `${(b / 1048576).toFixed(b >= 10485760 ? 0 : 1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
@@ -579,16 +581,17 @@
       : link(rep.url, rep.name)).join(' ');
   }
 
+  const oldDataBanner = s => !s || !sourceOld(s) ? '' : `<div class="banner">Not up to date: the data here is from ${esc(agoIso(s.collectedAt))}.${s.error ? ` The last collection failed: <span style="overflow-wrap:anywhere">${esc(s.error)}</span>` : ''}</div>`;
   function liveBlock(s, showProject) {
     const live = liveRuns(s);
     if (!live.length) return '';
-    const mins = snapMinutes(), old = mins != null && mins > 10;
+    const mins = sourceMinutes(s), old = mins != null && mins > 10;
     return `<div class="card live" style="margin-bottom:14px"><h3><span class="live-dot"></span> Was running at the last check — ${live.length} job${live.length === 1 ? '' : 's'} ${pill(old ? 'red' : 'yellow', mins == null ? 'no snapshot' : mins < 2 ? 'just now' : `${mins} min ago`)}</h3>
       ${live.map(r => `<div class="row"><div class="body"><b>${esc(r.name || '')}</b> ${pill('accent', r.activeEnv || r.env || 'running')} ${pill('yellow', label((r.status || '').replace(/_/g, ' ')))}
-        ${(r.activeJobs || []).length ? `<div class="small">on at the time: ${(r.activeJobs || []).map(j => `<span class="mono">${esc(j.name)}</span>${j.startedAt ? ` <span class="muted">${esc(elapsed(j.startedAt))}</span>` : ''}`).join(', ')}</div>` : ''}
-        <div class="muted small">started ${esc(fmtWhen(r.startedAt))} UTC · had been running ${esc(elapsed(r.startedAt))} when the snapshot was taken${r.trigger ? ' · ' + esc(r.trigger) : ''}${showProject ? ' · ' + esc(s.repoName || '') : ''}</div></div>
+        ${(r.activeJobs || []).length ? `<div class="small">on at the time: ${(r.activeJobs || []).map(j => `<span class="mono">${esc(j.name)}</span>${j.startedAt ? ` <span class="muted">${esc(elapsed(j.startedAt, s.collectedAt))}</span>` : ''}`).join(', ')}</div>` : ''}
+        <div class="muted small">started ${esc(fmtWhen(r.startedAt))} UTC · had been running ${esc(elapsed(r.startedAt, s.collectedAt))} when the snapshot was taken${r.trigger ? ' · ' + esc(r.trigger) : ''}${showProject ? ' · ' + esc(s.repoName || '') : ''}</div></div>
         <div class="ops">${reportLinks(s.projectId, String(r.id), r.reports, 'Report')}${r.url ? link(r.url, 'watch') : ''}</div></div>`).join('')}
-      <p class="hint" style="margin-top:6px">${old ? `This is the picture as of ${esc(fmtWhen(snapAt()))} UTC, ${mins} minutes ago — these jobs may have finished since. Press <b>Refresh now</b> for the current state.` : 'Taken at the last collection; “Refresh now” re-reads the sources immediately.'}</p></div>`;
+      <p class="hint" style="margin-top:6px">${old ? `This is the picture as of ${esc(fmtWhen(s.collectedAt))} UTC, ${esc(agoIso(s.collectedAt))} — these jobs may have finished since. Press <b>Refresh now</b> for the current state.` : 'Taken at the last collection; “Refresh now” re-reads the sources immediately.'}</p></div>`;
   }
 
   // Re-read the snapshot while a CI screen is open, so a collection that lands in the
@@ -1117,7 +1120,7 @@
       const rest = bad.filter(g => g.kind !== 'regression').map(g => `${KIND_TITLE[g.kind] || g.kind} ${whereOf(g)}`.trim());
       if (reg.length) out.push({ lvl: 'red', text: `${p.name}: regression failing on ${reg.join(', ')}`, href: `#/projects/${p.id}/ci` });
       if (rest.length) out.push({ lvl: 'yellow', text: `${p.name}: failing ${rest.join('; ')}`, href: `#/projects/${p.id}/ci` });
-      if (s.status === 'error') out.push({ lvl: 'yellow', text: `${p.name}: CI collector cannot read ${s.repoName || 'the source'} — ${trunc(s.error, 80)}`, href: `#/ci` });
+      if (s.status === 'error') out.push({ lvl: 'yellow', text: `${p.name}: CI collector cannot read ${s.repoName || 'the source'} — ${trunc(s.error, 80)}; its data is from ${agoIso(s.collectedAt)}`, href: `#/ci` });
     }
     const age = ciAge();
     if (age && age.stale) out.push({ lvl: 'yellow', text: `CI snapshot is ${Math.round(age.hours)} hours old`, href: '#/ci' });
@@ -1893,7 +1896,7 @@
     const strays = stray.length ? `<div class="card" style="margin-bottom:14px"><h3>Suggestions for fields the weekly review does not write</h3>${stray.map(k => suggestBox(p, k)).join('')}</div>` : '';
     const listCard = (key, title, empty, last) => `<div class="card"${last ? '' : ' style="margin-bottom:14px"'}><h3>${esc(title)}${editedNote(p, key)}</h3>${listOr(p[key], empty)}${suggestBox(p, key)}</div>`;
     const why = canSeeHistory() && src && src.reportsNote ? `<div class="hint" style="margin:-6px 0 14px">No report came from Bitbucket for run ${esc(src.reportsNote)}</div>` : '';
-    if (tab === 'ci') return head + tabs + (src ? reportsPanel(p, src) : '') + why + waitsBox(id) + liveBlock(src || { runs: [] }, false) + vProjectCI(p);
+    if (tab === 'ci') return head + tabs + oldDataBanner(src) + (src ? reportsPanel(p, src) : '') + why + waitsBox(id) + liveBlock(src || { runs: [] }, false) + vProjectCI(p);
     if (tab === 'tests') return head + tabs + vProjectTests(p);
     return head + tabs + `${p.nextMilestone?.text ? `<div class="banner"><b>Next milestone:</b> ${esc(p.nextMilestone.text)}${p.nextMilestone.due ? ` — due ${esc(p.nextMilestone.due)} (${esc(ago(p.nextMilestone.due))})` : ''}</div>` : ''}${health}${strays}
       <div class="grid cols-2">
@@ -1992,7 +1995,7 @@
       <div class="actions" style="float:right"><button class="btn sm" data-act="refresh-ci">↻ Refresh now</button></div>
       <dl class="kv">
         <dt>Test functions in the repository</dt><dd>${t.functions != null ? `<b>${esc(String(t.functions))}</b> in ${esc(String(t.files))} files <span class="muted small">(${esc(t.method || '')}${t.commit ? ', commit ' + esc(t.commit) : ''}, counted ${esc(agoIso(t.countedAt))})</span>` : '<span class="muted">not counted yet</span>'}${s.testsError ? `<div class="small" style="color:var(--yellow-text)">could not count: ${esc(s.testsError)}</div>` : ''}</dd>
-        <dt>Read from the source</dt><dd>${s.collectedAt ? `${esc(fmtWhen(s.collectedAt))} UTC <span class="muted">(${snapMinutes() != null && snapMinutes() < 180 ? esc(snapMinutes() + ' min ago') : esc(agoIso(s.collectedAt))})</span>${snapMinutes() > 26 * 60 ? ' ' + pill('red', 'no collection for over a day') : ''}` : '<span class="muted">never</span>'}</dd>
+        <dt>Read from the source</dt><dd>${s.collectedAt ? `${esc(fmtWhen(s.collectedAt))} UTC <span class="muted">(${esc(agoIso(s.collectedAt))})</span>${sourceMinutes(s) > 26 * 60 ? ' ' + pill('red', 'no collection for over a day') : ''}` : '<span class="muted">never</span>'}</dd>
         ${s.error ? `<dt>Error</dt><dd class="small" style="color:var(--red-text)">${esc(s.error)}</dd>` : ''}
         ${s.note ? `<dt>Note</dt><dd class="small">${esc(s.note)}</dd>` : ''}
         ${(s.reports || []).length ? `<dt>Reports</dt><dd class="rep-list">${reportLinks(p.id, '', s.reports)}</dd>` : ''}
@@ -2149,6 +2152,7 @@
 
   function vCI() {
     const c = ci(), age = ciAge();
+    const lagging = age && !age.stale ? projects().filter(p => p.status !== 'done' && ciSource(p.id) && sourceOld(ciSource(p.id))) : [];
     const rows = projects().filter(p => p.status !== 'done').map(p => {
       const s = ciSource(p.id), t = s && s.tests;
       const cells = s ? (s.groups || []).map(g => {
@@ -2161,15 +2165,16 @@
         <td class="small">${s ? `${esc(kindName(s.kind))}: ${s.url ? link(s.url, s.repoName) : esc(s.repoName || '')}${s.note ? `<div class="muted">${esc(trunc(s.note, 90))}</div>` : ''}` : '<span class="muted">no source configured</span>'}</td>
         <td>${t ? `<b>${esc(String(t.functions))}</b> <span class="muted small">in ${esc(String(t.files))} files</span>` : '<span class="muted">—</span>'}</td>
         <td style="min-width:210px">${cells || '<span class="muted">no runs</span>'}</td>
-        <td class="small">${s ? (s.status === 'error' ? `${pill('red', 'could not be read')} <span class="muted">${esc(trunc(s.error, 70))}</span>` : esc(agoIso(s.collectedAt))) : ''}</td>
+        <td class="small">${s ? (s.status === 'error' ? `${pill('red', 'could not be read')} <div class="muted" style="overflow-wrap:anywhere;min-width:130px">${esc(trunc(s.error, 70))}</div><div>data from ${esc(agoIso(s.collectedAt))}</div>` : esc(agoIso(s.collectedAt))) : ''}</td>
         <td class="nowrap"><a class="btn sm" href="#/projects/${esc(p.id)}/ci">runs</a></td></tr>`;
     }).join('');
     const live = allLive();
     return `<div class="page-head"><div><h1>CI</h1><div class="sub">${c.collectedAt ? `snapshot from ${esc(fmtWhen(c.collectedAt))} UTC (${esc(agoIso(c.collectedAt))})` : 'nothing collected yet'} · collected hourly, or on demand</div></div>
       <div class="actions"><button class="btn primary" data-act="refresh-ci">↻ Refresh now</button></div></div>
       ${age && age.stale ? `<div class="banner">The CI snapshot is ${Math.round(age.hours)} hours old. Check the “Collect CI status” workflow in the tracker repository.</div>` : ''}
+      ${lagging.length ? `<div class="banner">Not up to date: ${lagging.map(p => `<b>${esc(p.name)}</b>, data from ${esc(agoIso(ciSource(p.id).collectedAt))}`).join('; ')}. The other projects are current.</div>` : ''}
       ${waitsBox('')}
-      ${live.length ? `<div class="card live" style="margin-bottom:14px"><h3><span class="live-dot"></span> Was running at the last check ${pill(snapMinutes() > 10 ? 'red' : 'yellow', snapMinutes() == null ? 'no snapshot' : `${snapMinutes()} min ago`)}</h3>${live.map(({ s, r }) => `<div class="row"><div class="body"><b>${esc(r.name || '')}</b> ${pill('accent', r.activeEnv || r.env || 'running')} ${(r.activeJobs || []).length ? `<span class="small">on at the time: ${(r.activeJobs || []).map(j => `<span class="mono">${esc(j.name)}</span>`).join(', ')}</span>` : ''}<div class="muted small">${esc(s.repoName || '')} · had been running ${esc(elapsed(r.startedAt))}</div></div><div class="ops">${reportLinks(s.projectId, String(r.id), r.reports, 'Report')}${r.url ? link(r.url, 'watch') : ''}</div></div>`).join('')}</div>` : ''}
+      ${live.length ? `<div class="card live" style="margin-bottom:14px"><h3><span class="live-dot"></span> Was running at the last check</h3>${live.map(({ s, r }) => `<div class="row"><div class="body"><b>${esc(r.name || '')}</b> ${pill('accent', r.activeEnv || r.env || 'running')} ${(r.activeJobs || []).length ? `<span class="small">on at the time: ${(r.activeJobs || []).map(j => `<span class="mono">${esc(j.name)}</span>`).join(', ')}</span>` : ''}<div class="muted small">${esc(s.repoName || '')} · had been running ${esc(elapsed(r.startedAt, s.collectedAt))} · ${pill(sourceMinutes(s) > 10 ? 'red' : 'yellow', `checked ${agoIso(s.collectedAt)}`)}</div></div><div class="ops">${reportLinks(s.projectId, String(r.id), r.reports, 'Report')}${r.url ? link(r.url, 'watch') : ''}</div></div>`).join('')}</div>` : ''}
       <div class="card tbl-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Repository</th><th>Test functions</th><th>Last run</th><th>Collected</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">No projects.</td></tr>'}</tbody></table></div>
       <p class="hint" style="margin-top:10px">Test functions = <span class="mono">def test_</span> in the repository's test folder at the counted commit; the last-run numbers are what CI actually executed (parametrized cases count separately).</p>`;
   }
